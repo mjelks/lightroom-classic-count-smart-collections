@@ -1,9 +1,16 @@
 local LrApplication = import 'LrApplication'
 local LrDialogs = import 'LrDialogs'
 local LrTasks = import 'LrTasks'
+local LrFunctionContext = import 'LrFunctionContext'
+local LrProgressScope = import 'LrProgressScope'
+local LrLogger = import 'LrLogger'
+
+local logger = LrLogger('CountSmartCollections')
+logger:enable('logfile')
 
 TOP_LEVEL_COLLECTION_NAME = "Film Scans"
 BLACK_AND_WHITE_STRING_MATCH = "bw" -- case-insensitive
+AGO_KEYWORD = "ago" -- case-insensitive, must match the whole keyword
 
 -- Recursively gather every collection set under a parent, at any depth
 local function findAllSetsUnder(parentSet)
@@ -87,8 +94,36 @@ local function getNLPMetadata(photo, fieldName)
   return ""
 end
 
+-- Collect the ids of every photo tagged with the keyword, searching nested keywords too.
+-- Asking the keyword for its photos once is far faster than reading each photo's keywords.
+local function findPhotoIdsWithKeyword(keywords, keywordName, ids)
+  local target = string.lower(keywordName)
+  for _, keyword in ipairs(keywords) do
+    if string.lower(keyword:getName()) == target then
+      for _, photo in ipairs(keyword:getPhotos()) do
+        ids[photo.localIdentifier] = true
+      end
+    end
+    findPhotoIdsWithKeyword(keyword:getChildren(), keywordName, ids)
+  end
+  return ids
+end
+
+local function anyPhotoInSet(photos, ids)
+  for _, photo in ipairs(photos) do
+    if ids[photo.localIdentifier] then
+      return true
+    end
+  end
+  return false
+end
+
 -- Background task
-LrTasks.startAsyncTask(function()
+LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(context)
+  -- Without this, a runtime error ends the task with no message
+  LrDialogs.attachErrorDialogToFunctionContext(context)
+  logger:info("Count started")
+
   local catalog = LrApplication.activeCatalog()
   local topLevelSets = catalog:getChildCollectionSets()
   local filmScansSet = nil
@@ -114,6 +149,7 @@ LrTasks.startAsyncTask(function()
   local totalSmart = 0
   local totalBW = 0
   local totalC41 = 0
+  local totalAgo = 0
   local cameraBreakdown = {}
 
   local FORMAT_ORDER = {"35mm", "Medium Format", "Large Format"}
@@ -127,7 +163,13 @@ LrTasks.startAsyncTask(function()
   local formatSummary = {}
   local otherFormatOrder = {}
 
-  for _, collSet in ipairs(allSets) do
+  local progress = LrProgressScope({title = "Counting Smart Collections", functionContext = context})
+
+  local agoPhotoIds = findPhotoIdsWithKeyword(catalog:getKeywords(), AGO_KEYWORD, {})
+  logger:info("Found AGO keyword photos")
+
+  for setIndex, collSet in ipairs(allSets) do
+    progress:setPortionComplete(setIndex - 1, #allSets)
     -- Build name path
     local namePath = collSet:getName()
     local parent = collSet:getParent()
@@ -153,6 +195,7 @@ LrTasks.startAsyncTask(function()
     -- Count smart collections and gather camera data
     local bwCount = 0
     local c41Count = 0
+    local agoCount = 0
     for _, coll in ipairs(collSet:getChildCollections()) do
       if coll:isSmartCollection() then
         local name = string.lower(coll:getName())
@@ -165,6 +208,13 @@ LrTasks.startAsyncTask(function()
         
         -- Get camera make and model from first photo in collection
         local photos = coll:getPhotos()
+
+        -- A roll counts once if any of its photos is tagged
+        if anyPhotoInSet(photos, agoPhotoIds) then
+          agoCount = agoCount + 1
+          logger:info("AGO roll: " .. namePath .. " > " .. coll:getName())
+        end
+
         if #photos > 0 then
           local cameraMake = ""
           local cameraModel = ""
@@ -218,30 +268,35 @@ LrTasks.startAsyncTask(function()
       totalBW = totalBW + bwCount
       totalC41 = totalC41 + c41Count
       totalSmart = totalSmart + subtotal
+      totalAgo = totalAgo + agoCount
 
       if not formatSummary[formatGroup] then
-        formatSummary[formatGroup] = {bw = 0, c41 = 0}
+        formatSummary[formatGroup] = {bw = 0, c41 = 0, ago = 0}
         if not knownFormatSet[formatGroup] then
           table.insert(otherFormatOrder, formatGroup)
         end
       end
       formatSummary[formatGroup].bw = formatSummary[formatGroup].bw + bwCount
       formatSummary[formatGroup].c41 = formatSummary[formatGroup].c41 + c41Count
+      formatSummary[formatGroup].ago = formatSummary[formatGroup].ago + agoCount
     end
   end
+
+  progress:done()
+  logger:info(string.format("Count finished: %d rolls, %d developed by AGO", totalSmart, totalAgo))
 
   for _, f in ipairs(FORMAT_ORDER) do
     local s = formatSummary[f]
     if s then
       table.insert(results,
-        string.format("%s:\n  B&W: %d\n  C41: %d\n  Total: %d\n", f, s.bw, s.c41, s.bw + s.c41)
+        string.format("%s:\n  B&W: %d\n  C41: %d\n  Total: %d\n  Developed by AGO: %d\n", f, s.bw, s.c41, s.bw + s.c41, s.ago)
       )
     end
   end
   for _, f in ipairs(otherFormatOrder) do
     local s = formatSummary[f]
     table.insert(results,
-      string.format("%s:\n  B&W: %d\n  C41: %d\n  Total: %d\n", f, s.bw, s.c41, s.bw + s.c41)
+      string.format("%s:\n  B&W: %d\n  C41: %d\n  Total: %d\n  Developed by AGO: %d\n", f, s.bw, s.c41, s.bw + s.c41, s.ago)
     )
   end
 
@@ -300,8 +355,8 @@ LrTasks.startAsyncTask(function()
   -- Final output
   local message = table.concat(results, "\n")
   message = message .. string.format(
-    "\nGrand Total:\n  B&W: %d\n  C41: %d\n  Total Smart Collections (i.e. Total Rolls Developed): %d",
-    totalBW, totalC41, totalSmart
+    "\nGrand Total:\n  B&W: %d\n  C41: %d\n  Total Smart Collections (i.e. Total Rolls Developed): %d\n  Developed by AGO: %d",
+    totalBW, totalC41, totalSmart, totalAgo
   )
 
   if #cameraSections > 0 then
