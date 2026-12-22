@@ -31,6 +31,31 @@ If the [Negative Lab Pro](https://negativelabpro.com/) plugin (`com.nate.photogr
 
 The camera breakdown is grouped by film format — **35mm**, **Medium Format**, then **Large Format** — determined by matching those strings against any segment of each Smart Collection's folder path (so a sort-order prefix like "•35mm" still matches). Within each format group, cameras are listed alphabetically. Cameras whose folder path doesn't match a known format are listed last, without a header.
 
+## Film roll stats for the Yearly Image Stats posts
+
+Each run also saves its counts as JSON to `~/Library/Application Support/Adobe/Lightroom/film_roll_stats.json` (Lightroom's app data folder); the results dialog shows the path. The counter itself talks to nothing else.
+
+To get the counts onto the blog, run **File -> Plug-in Extras -> AutoBlogger: Send Film Roll Stats** from the [AutoBloggerSync](https://github.com/mjelks/web-stack/tree/main/apps/autoblogger/tools/lightroom-plugin) plugin. It pipes the file over its usual SSH connection into autoblogger's `bin/import_film_roll_stats.rb`. That saves the JSON to the Ghost **draft** post *Film Roll Stats*, which stays a draft, and prints its preview link. contact-form-server serves the JSON at `/api/film-roll-stats` for the *Yearly Image Stats* pages, which read `by_year[<year>]`.
+
+```jsonc
+{
+  "generated_at": "2026-12-22T18:00:00Z",
+  "collection_set": "Film Scans",
+  "totals":  { "total": 169, "bw": 40, "c41": 129, "ago": 6 },
+  "formats": [ { "name": "35mm", "total": 120, "bw": 30, "c41": 90, "ago": 4 } ],
+  "cameras": [ { "camera": "Leica M7", "format": "35mm", "total": 50, "bw": 10, "c41": 40 } ],
+  "by_year": {
+    "2026": { "total": 60, "bw": 12, "c41": 48, "ago": 6,
+              "formats": { "35mm": { "total": 40, "bw": 8, "c41": 32, "ago": 4 } },
+              "cameras": { "Leica M7": { "total": 20, "bw": 4, "c41": 16 } } }
+  },
+  "undated_rolls": [],          // rolls whose name doesn't start with YYYY.MM.DD
+  "unknown_camera_rolls": []    // rolls missing NLP camera metadata
+}
+```
+
+`by_year` uses the date that starts each Smart Collection's name (e.g. `2026.12.05: Leica M7: Kodak Portra 400`); rolls without one are listed in `undated_rolls` and only counted in the overall totals.
+
 ## Installation
 
 Add the plugin via the Lightroom `File -> Plug-in Manager...` dialog. Once installed, run it from `File -> Plug-in Extras -> Count Smart Collections in Film Scans`.

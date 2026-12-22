@@ -4,6 +4,9 @@ local LrTasks = import 'LrTasks'
 local LrFunctionContext = import 'LrFunctionContext'
 local LrProgressScope = import 'LrProgressScope'
 local LrLogger = import 'LrLogger'
+local LrPathUtils = import 'LrPathUtils'
+
+local JsonEncode = require 'JsonEncode'
 
 local logger = LrLogger('CountSmartCollections')
 logger:enable('logfile')
@@ -11,6 +14,11 @@ logger:enable('logfile')
 TOP_LEVEL_COLLECTION_NAME = "Film Scans"
 BLACK_AND_WHITE_STRING_MATCH = "bw" -- case-insensitive
 AGO_KEYWORD = "ago" -- case-insensitive, must match the whole keyword
+
+-- Each run saves its counts here as JSON. AutoBloggerSync's "Send Film Roll Stats"
+-- uploads it to autoblogger (Ghost draft "Film Roll Stats", served at /api/film-roll-stats
+-- for the Yearly Image Stats pages), so keep the two paths in step.
+STATS_FILE = LrPathUtils.child(LrPathUtils.getStandardFilePath('appData'), 'film_roll_stats.json')
 
 -- Recursively gather every collection set under a parent, at any depth
 local function findAllSetsUnder(parentSet)
@@ -109,6 +117,11 @@ local function findPhotoIdsWithKeyword(keywords, keywordName, ids)
   return ids
 end
 
+-- Rolls are named with a leading date, e.g. "2026.12.05: Leica M7: Kodak Portra 400"
+local function rollYear(collectionName)
+  return collectionName:match("^%s*(%d%d%d%d)[%.%-/]%d%d")
+end
+
 local function anyPhotoInSet(photos, ids)
   for _, photo in ipairs(photos) do
     if ids[photo.localIdentifier] then
@@ -151,6 +164,9 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
   local totalC41 = 0
   local totalAgo = 0
   local cameraBreakdown = {}
+  -- Per-year tallies (year from the roll name's date prefix), for the yearly stats pages
+  local yearSummary = {}
+  local undatedRolls = {}
 
   local FORMAT_ORDER = {"35mm", "Medium Format", "Large Format"}
   local knownFormatSet = {}
@@ -209,8 +225,11 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
         -- Get camera make and model from first photo in collection
         local photos = coll:getPhotos()
 
+        local isAgo = anyPhotoInSet(photos, agoPhotoIds)
+        local rollCameraKey = nil
+
         -- A roll counts once if any of its photos is tagged
-        if anyPhotoInSet(photos, agoPhotoIds) then
+        if isAgo then
           agoCount = agoCount + 1
           logger:info("AGO roll: " .. namePath .. " > " .. coll:getName())
         end
@@ -259,6 +278,40 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
             cameraBreakdown[cameraKey].c41 = cameraBreakdown[cameraKey].c41 + 1
           end
           table.insert(cameraBreakdown[cameraKey].sources, namePath .. " > " .. coll:getName())
+          rollCameraKey = cameraKey
+        end
+
+        local year = rollYear(coll:getName())
+        if year then
+          local y = yearSummary[year]
+          if not y then
+            y = {bw = 0, c41 = 0, ago = 0, formats = JsonEncode.object(), cameras = JsonEncode.object()}
+            yearSummary[year] = y
+          end
+          local key = isBW and "bw" or "c41"
+          y[key] = y[key] + 1
+          if isAgo then y.ago = y.ago + 1 end
+
+          local fmt = y.formats[formatGroup]
+          if not fmt then
+            fmt = {bw = 0, c41 = 0, total = 0, ago = 0}
+            y.formats[formatGroup] = fmt
+          end
+          fmt[key] = fmt[key] + 1
+          fmt.total = fmt.total + 1
+          if isAgo then fmt.ago = fmt.ago + 1 end
+
+          if rollCameraKey then
+            local cam = y.cameras[rollCameraKey]
+            if not cam then
+              cam = {bw = 0, c41 = 0, total = 0}
+              y.cameras[rollCameraKey] = cam
+            end
+            cam[key] = cam[key] + 1
+            cam.total = cam.total + 1
+          end
+        else
+          table.insert(undatedRolls, namePath .. " > " .. coll:getName())
         end
       end
     end
@@ -365,5 +418,69 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
     message = message .. "\n\nCamera Breakdown: No camera metadata found"
   end
 
-  LrDialogs.message("Smart Collections Breakdown", message, "info")
+  -- JSON summary for autoblogger (see STATS_FILE)
+  local formatsJson = {}
+  local function addFormatJson(f)
+    local s = formatSummary[f]
+    table.insert(formatsJson, {name = f, bw = s.bw, c41 = s.c41, total = s.bw + s.c41, ago = s.ago})
+  end
+  for _, f in ipairs(FORMAT_ORDER) do
+    if formatSummary[f] then addFormatJson(f) end
+  end
+  for _, f in ipairs(otherFormatOrder) do
+    addFormatJson(f)
+  end
+
+  local camerasJson = {}
+  local unknownCameraRolls = {}
+  local function addCameraJson(item, format)
+    table.insert(camerasJson, {camera = item.camera, format = format, total = item.total, bw = item.bw, c41 = item.c41})
+    if item.camera == "Unknown" then
+      for _, source in ipairs(item.sources) do
+        table.insert(unknownCameraRolls, source)
+      end
+    end
+  end
+  for _, f in ipairs(FORMAT_ORDER) do
+    for _, item in ipairs(knownFormats[f]) do
+      addCameraJson(item, f)
+    end
+  end
+  for _, item in ipairs(otherCameras) do
+    addCameraJson(item, nil)
+  end
+
+  local byYear = JsonEncode.object()
+  for year, y in pairs(yearSummary) do
+    byYear[year] = {
+      total = y.bw + y.c41, bw = y.bw, c41 = y.c41, ago = y.ago,
+      formats = y.formats, cameras = y.cameras,
+    }
+  end
+
+  local json = JsonEncode.encode({
+    generated_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+    source = "Lightroom Classic: Smart Collection Counter",
+    collection_set = TOP_LEVEL_COLLECTION_NAME,
+    totals = {total = totalSmart, bw = totalBW, c41 = totalC41, ago = totalAgo},
+    formats = formatsJson,
+    cameras = camerasJson,
+    by_year = byYear,
+    undated_rolls = undatedRolls,
+    unknown_camera_rolls = unknownCameraRolls,
+  })
+
+  local saveNote
+  local file, openError = io.open(STATS_FILE, "w")
+  if file then
+    file:write(json)
+    file:close()
+    logger:info("Saved counts to " .. STATS_FILE)
+    saveNote = "Saved for AutoBlogger (send with AutoBlogger: Send Film Roll Stats):\n" .. STATS_FILE
+  else
+    logger:error("Could not save counts to " .. STATS_FILE .. ": " .. tostring(openError))
+    saveNote = "Could not save counts to " .. STATS_FILE .. ": " .. tostring(openError)
+  end
+
+  LrDialogs.message("Smart Collections Breakdown", message .. "\n\n" .. saveNote, "info")
 end)
