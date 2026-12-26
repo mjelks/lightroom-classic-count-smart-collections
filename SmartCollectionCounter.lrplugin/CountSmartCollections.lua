@@ -7,6 +7,7 @@ local LrLogger = import 'LrLogger'
 local LrPathUtils = import 'LrPathUtils'
 
 local JsonEncode = require 'JsonEncode'
+local FilmStock = require 'FilmStock'
 
 local logger = LrLogger('CountSmartCollections')
 logger:enable('logfile')
@@ -14,6 +15,21 @@ logger:enable('logfile')
 TOP_LEVEL_COLLECTION_NAME = "Film Scans"
 BLACK_AND_WHITE_STRING_MATCH = "bw" -- case-insensitive
 AGO_KEYWORD = "ago" -- case-insensitive, must match the whole keyword
+
+-- Format by NLP camera make + model, used only for rolls that aren't in a
+-- 35mm / Medium Format / Large Format folder
+CAMERA_FORMATS = {
+  ["Canon Rebel G"] = "35mm",
+  ["Leica M7"] = "35mm",
+  ["Olympus XA"] = "35mm",
+  ["Rollei 35af"] = "35mm",
+  ["Fujifilm GA645i"] = "Medium Format",
+  ["Pentax 645nii"] = "Medium Format",
+  ["Pentax 6x7"] = "Medium Format",
+  ["Plaubel Makina 67"] = "Medium Format",
+  ["Crown Graphic Speed Graphic"] = "Large Format",
+  ["Polaroid 600SE (The GOOSE)"] = "Large Format",
+}
 
 -- Each run saves its counts here as JSON. AutoBloggerSync's "Send Film Roll Stats"
 -- uploads it to autoblogger (Ghost draft "Film Roll Stats", served at /api/film-roll-stats
@@ -122,6 +138,40 @@ local function rollYear(collectionName)
   return collectionName:match("^%s*(%d%d%d%d)[%.%-/]%d%d")
 end
 
+-- Add one roll to a {[stock] = {total, formats = {[format] = count}}} tally
+local function addStock(tally, stock, isBW, format)
+  local s = tally[stock]
+  if not s then
+    s = {total = 0, bw = isBW, formats = JsonEncode.object()}
+    tally[stock] = s
+  end
+  s.total = s.total + 1
+  s.formats[format] = (s.formats[format] or 0) + 1
+end
+
+-- The keyword that defines the roll, from the Smart Collection's own rules
+-- ("Keywords contains dev-06.04-bw"), written the way SmugMug stores it:
+-- lowercase without hyphens, underscores or spaces ("dev06.04bw"). autoblogger
+-- finds the same codes on the published photos. nil when there is no such rule.
+local function rollCode(coll)
+  local ok, rules = LrTasks.pcall(function() return coll:getSearchDescription() end)
+  if not ok or type(rules) ~= "table" then return nil end
+
+  local function find(rule)
+    if type(rule) ~= "table" then return nil end
+    if rule.criteria == "keywords" and rule.operation ~= "noneOf"
+        and type(rule.value) == "string" and rule.value ~= "" then
+      return (rule.value:lower():gsub("[-_%s]", ""))
+    end
+    for _, nested in ipairs(rule) do
+      local code = find(nested)
+      if code then return code end
+    end
+    return nil
+  end
+  return find(rules)
+end
+
 local function anyPhotoInSet(photos, ids)
   for _, photo in ipairs(photos) do
     if ids[photo.localIdentifier] then
@@ -167,6 +217,10 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
   -- Per-year tallies (year from the roll name's date prefix), for the yearly stats pages
   local yearSummary = {}
   local undatedRolls = {}
+  local stockSummary = {}
+  local unknownStockRolls = {}
+  local rollsJson = {}
+  local uncodedRolls = {}
 
   local FORMAT_ORDER = {"35mm", "Medium Format", "Large Format"}
   local knownFormatSet = {}
@@ -215,7 +269,8 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
     for _, coll in ipairs(collSet:getChildCollections()) do
       if coll:isSmartCollection() then
         local name = string.lower(coll:getName())
-        local isBW = string.find(name, BLACK_AND_WHITE_STRING_MATCH)
+        local stock, stockIsBW = FilmStock.fromRollName(coll:getName())
+        local isBW = stockIsBW or string.find(name, BLACK_AND_WHITE_STRING_MATCH) ~= nil
         if isBW then
           bwCount = bwCount + 1
         else
@@ -227,6 +282,7 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
 
         local isAgo = anyPhotoInSet(photos, agoPhotoIds)
         local rollCameraKey = nil
+        local rollFormat = formatGroup
 
         -- A roll counts once if any of its photos is tagged
         if isAgo then
@@ -265,9 +321,13 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
             cameraKey = cameraKey:gsub("^%s+", ""):gsub("%s+$", "") -- trim whitespace
           end
           
+          if not knownFormatSet[rollFormat] then
+            rollFormat = CAMERA_FORMATS[cameraKey] or rollFormat
+          end
+
           -- Initialize camera entry if needed
           if not cameraBreakdown[cameraKey] then
-            cameraBreakdown[cameraKey] = {total = 0, bw = 0, c41 = 0, sources = {}, formatGroup = formatGroup}
+            cameraBreakdown[cameraKey] = {total = 0, bw = 0, c41 = 0, sources = {}, formatGroup = rollFormat}
           end
 
           -- Update counts
@@ -281,21 +341,46 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
           rollCameraKey = cameraKey
         end
 
+        if not formatSummary[rollFormat] then
+          formatSummary[rollFormat] = {bw = 0, c41 = 0, ago = 0}
+          if not knownFormatSet[rollFormat] then
+            table.insert(otherFormatOrder, rollFormat)
+          end
+        end
+        local formatCounts = formatSummary[rollFormat]
+        local processKey = isBW and "bw" or "c41"
+        formatCounts[processKey] = formatCounts[processKey] + 1
+        if isAgo then formatCounts.ago = formatCounts.ago + 1 end
+
+        if stock then
+          addStock(stockSummary, stock, isBW, rollFormat)
+        else
+          table.insert(unknownStockRolls, namePath .. " > " .. coll:getName())
+        end
+
         local year = rollYear(coll:getName())
+        local code = rollCode(coll)
+        if code then
+          table.insert(rollsJson, {code = code, stock = stock, format = rollFormat, camera = rollCameraKey, year = year})
+        else
+          table.insert(uncodedRolls, namePath .. " > " .. coll:getName())
+        end
         if year then
           local y = yearSummary[year]
           if not y then
-            y = {bw = 0, c41 = 0, ago = 0, formats = JsonEncode.object(), cameras = JsonEncode.object()}
+            y = {bw = 0, c41 = 0, ago = 0, formats = JsonEncode.object(), cameras = JsonEncode.object(),
+                 film_stocks = JsonEncode.object()}
             yearSummary[year] = y
           end
           local key = isBW and "bw" or "c41"
           y[key] = y[key] + 1
           if isAgo then y.ago = y.ago + 1 end
+          if stock then addStock(y.film_stocks, stock, isBW, rollFormat) end
 
-          local fmt = y.formats[formatGroup]
+          local fmt = y.formats[rollFormat]
           if not fmt then
             fmt = {bw = 0, c41 = 0, total = 0, ago = 0}
-            y.formats[formatGroup] = fmt
+            y.formats[rollFormat] = fmt
           end
           fmt[key] = fmt[key] + 1
           fmt.total = fmt.total + 1
@@ -322,16 +407,6 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
       totalC41 = totalC41 + c41Count
       totalSmart = totalSmart + subtotal
       totalAgo = totalAgo + agoCount
-
-      if not formatSummary[formatGroup] then
-        formatSummary[formatGroup] = {bw = 0, c41 = 0, ago = 0}
-        if not knownFormatSet[formatGroup] then
-          table.insert(otherFormatOrder, formatGroup)
-        end
-      end
-      formatSummary[formatGroup].bw = formatSummary[formatGroup].bw + bwCount
-      formatSummary[formatGroup].c41 = formatSummary[formatGroup].c41 + c41Count
-      formatSummary[formatGroup].ago = formatSummary[formatGroup].ago + agoCount
     end
   end
 
@@ -418,6 +493,39 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
     message = message .. "\n\nCamera Breakdown: No camera metadata found"
   end
 
+  -- Film stocks, most used first
+  local stocksJson = {}
+  for stock, s in pairs(stockSummary) do
+    table.insert(stocksJson, {name = stock, total = s.total, bw = s.bw, formats = s.formats})
+  end
+  table.sort(stocksJson, function(a, b)
+    if a.total ~= b.total then return a.total > b.total end
+    return a.name < b.name
+  end)
+
+  if #stocksJson > 0 then
+    message = message .. "\n\nFilm Stocks:"
+    for _, s in ipairs(stocksJson) do
+      local parts = {}
+      for _, f in ipairs(FORMAT_ORDER) do
+        if s.formats[f] then table.insert(parts, f .. " " .. s.formats[f]) end
+      end
+      for _, f in ipairs(otherFormatOrder) do
+        if s.formats[f] then table.insert(parts, f .. " " .. s.formats[f]) end
+      end
+      message = message .. string.format("\n%s: %d (%s)", s.name, s.total, table.concat(parts, ", "))
+    end
+  end
+  if #unknownStockRolls > 0 then
+    message = message .. "\n\nNo known film stock in the name (add it to FilmStock.lua):\n  - "
+      .. table.concat(unknownStockRolls, "\n  - ")
+  end
+
+  if #uncodedRolls > 0 then
+    message = message .. "\n\nNo keyword rule found (can't be matched to galleries):\n  - "
+      .. table.concat(uncodedRolls, "\n  - ")
+  end
+
   -- JSON summary for autoblogger (see STATS_FILE)
   local formatsJson = {}
   local function addFormatJson(f)
@@ -454,7 +562,7 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
   for year, y in pairs(yearSummary) do
     byYear[year] = {
       total = y.bw + y.c41, bw = y.bw, c41 = y.c41, ago = y.ago,
-      formats = y.formats, cameras = y.cameras,
+      formats = y.formats, cameras = y.cameras, film_stocks = y.film_stocks,
     }
   end
 
@@ -465,9 +573,12 @@ LrFunctionContext.postAsyncTaskWithContext("countSmartCollections", function(con
     totals = {total = totalSmart, bw = totalBW, c41 = totalC41, ago = totalAgo},
     formats = formatsJson,
     cameras = camerasJson,
+    film_stocks = stocksJson,
+    rolls = rollsJson,
     by_year = byYear,
     undated_rolls = undatedRolls,
     unknown_camera_rolls = unknownCameraRolls,
+    unknown_stock_rolls = unknownStockRolls,
   })
 
   local saveNote

@@ -11,11 +11,19 @@ TOP_LEVEL_COLLECTION_NAME = "Film Scans"
 
 ## B&W vs C41
 
-Each Smart Collection is classified as B&W or C41 based on whether its name contains the string "bw" (case-insensitive):
+Each Smart Collection is classified as B&W if its name contains a known black & white film stock (see below) or the string "bw" (case-insensitive), and as C41 otherwise:
 
 ```lua
 BLACK_AND_WHITE_STRING_MATCH = "bw"
 ```
+
+## Film stocks
+
+The film stock is read from each Smart Collection's name (`2026.12.05: Leica M7: Kodak Portra 400`) and tallied per film format. Shorthand is normalized, so "Portra 400" and "Kodak Portra 400" are the same stock, and "Kodak Gold" counts as Kodak Gold 200. Kodacolor 100 is the renamed ProImage 100, so both count as "Kodacolor/ProImage 100". Rolls whose name has no known stock are listed in the results; add new stocks to `SmartCollectionCounter.lrplugin/FilmStock.lua`.
+
+## Roll codes
+
+`rolls` in the JSON lists each roll with the keyword its Smart Collection is built on (`Keywords contains dev-06.06`), lowercased without hyphens, underscores or spaces, which is how SmugMug stores keywords. autoblogger counts the same codes on the photos in each gallery, so the stats page can show which galleries used a film stock. autoblogger only looks at keywords that start with `dev`.
 
 ## Rolls developed by AGO
 
@@ -29,7 +37,7 @@ AGO_KEYWORD = "ago"
 
 If the [Negative Lab Pro](https://negativelabpro.com/) plugin (`com.nate.photographic.negative`) has written camera make/model metadata to a photo, the counter reads it from the first few photos in each Smart Collection and tallies totals per camera. Smart Collections with no NLP camera metadata are bucketed as "Unknown", and the output lists exactly which Smart Collections are missing it so you know where to add it.
 
-The camera breakdown is grouped by film format — **35mm**, **Medium Format**, then **Large Format** — determined by matching those strings against any segment of each Smart Collection's folder path (so a sort-order prefix like "•35mm" still matches). Within each format group, cameras are listed alphabetically. Cameras whose folder path doesn't match a known format are listed last, without a header.
+The camera breakdown is grouped by film format — **35mm**, **Medium Format**, then **Large Format** — determined by matching those strings against any segment of each Smart Collection's folder path (so a sort-order prefix like "•35mm" still matches). Within each format group, cameras are listed alphabetically. If the folder path doesn't match a known format, the camera decides it (`CAMERA_FORMATS` in the script). Cameras that aren't in that table either are listed last, without a header.
 
 ## Film roll stats for the Yearly Image Stats posts
 
@@ -44,13 +52,17 @@ To get the counts onto the blog, run **File -> Plug-in Extras -> AutoBlogger: Se
   "totals":  { "total": 169, "bw": 40, "c41": 129, "ago": 6 },
   "formats": [ { "name": "35mm", "total": 120, "bw": 30, "c41": 90, "ago": 4 } ],
   "cameras": [ { "camera": "Leica M7", "format": "35mm", "total": 50, "bw": 10, "c41": 40 } ],
+  "film_stocks": [ { "name": "Kodak Gold 200", "total": 94, "bw": false, "formats": { "35mm": 34, "Medium Format": 60 } } ],
+  "rolls": [ { "code": "dev06.06", "stock": "Kodak Portra 400", "format": "35mm", "camera": "Leica M7", "year": "2026" } ],
   "by_year": {
     "2026": { "total": 60, "bw": 12, "c41": 48, "ago": 6,
               "formats": { "35mm": { "total": 40, "bw": 8, "c41": 32, "ago": 4 } },
-              "cameras": { "Leica M7": { "total": 20, "bw": 4, "c41": 16 } } }
+              "cameras": { "Leica M7": { "total": 20, "bw": 4, "c41": 16 } },
+              "film_stocks": { "Kodak Gold 200": { "total": 20, "bw": false, "formats": { "35mm": 20 } } } }
   },
   "undated_rolls": [],          // rolls whose name doesn't start with YYYY.MM.DD
-  "unknown_camera_rolls": []    // rolls missing NLP camera metadata
+  "unknown_camera_rolls": [],   // rolls missing NLP camera metadata
+  "unknown_stock_rolls": []     // rolls whose name has no known film stock
 }
 ```
 
