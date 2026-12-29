@@ -36,23 +36,26 @@ A Smart Collection counts as developed by AGO if at least one of its photos has 
 RollScan.AGO_KEYWORD = "ago"
 ```
 
+From dev-06 on, every C41 roll goes through the AGO, so a C41 roll dated on or after `Ago.ASSUME_FROM` (2026-12-18, the first dev-06 roll) counts as AGO without the keyword. That includes every C41 roll from 2027 on. The rule goes by date, not series number, because series numbers restart each year. B&W rolls never count unless tagged.
+
+The section also shows the AGO and tank payback, from the constants in `Ago.lua`: `Ago.PAYOFF_ROLLS` (62) rolls needed to pay off, less `Ago.EARLIER_ROLLS` (15, the AGO rolls in the 2026 catalog) and any AGO rolls in the open catalog dated after `Ago.EARLIER_THROUGH_YEAR` (2026). When you start a new year's catalog, set `EARLIER_ROLLS` to the old catalog's final AGO total and `EARLIER_THROUGH_YEAR` to its year, or just keep the 2026 values and let the new catalog's rolls add up.
+
 ## C41 chemistry by kit
 
 Film Development Summary also shows how many rolls went through each batch of C41 chemistry, read from the keyword each roll's Smart Collection is built on. `dev-02.16` is the 16th roll through series 02. A new series starts with fresh chemistry: either a whole 2.5L kit, or a developer refresh packet (developer mixed up, bleach and fixer topped up). A finished series whose last C41 roll is number 18 or lower (`Chemistry.PACKET_MAX_ROLLS`) is a refresh packet, a longer one a kit. The series in use is a kit once it passes 18 rolls; until then it's taken to be the opposite of the one before it, since kits and packets alternate.
 
 ```
 C41 Chemistry by Kit:
-Series · kit · roll numbers · dates: C41 rolls
-dev-09 · 2.5L kit · rolls 19–42 · 2026-01-09 – 2026-02-01: 24
-dev-01 · Refresh packet · rolls 1–17 · 2026-02-08 – 2026-03-08: 17
-dev-02 · 2.5L kit · rolls 1–46 · 2026-03-16 – 2026-06-30: 46
-...
-dev-06 · 2.5L kit, in use · rolls 1–9 · 2026-12-18 – 2026-12-28: 9
-Total: 164 C41
-Rolls developed: 164 C41 + 15 B&W = 179
+  dev-09 · 2.5L kit: 24 rolls, 19–42 (Jan 9 – Feb 1)
+  dev-01 · Refresh packet: 17 rolls (Feb 8 – Mar 8)
+  dev-02 · 2.5L kit: 46 rolls (Mar 16 – Jun 30)
+  ...
+  dev-06 · 2.5L kit (in use): 9 rolls (Dec 18–28)
+  Total: 164 C41
+  Rolls developed: 164 C41 + 15 B&W = 179
 ```
 
-B&W rolls use their own chemistry, so they aren't counted against any kit. A B&W roll numbered like a kit's (`dev-02.40-bw`) only marks the session it was developed in. The JSON still has each kit's `bw` count and `bw_separate` (B&W rolls with other keywords). C41 rolls with no `dev-<series>.<roll>` keyword are listed. Series numbers restart each year, so they're assumed unique within one catalog; a series that started the year before (dev-09 above) starts at a higher roll number.
+Only C41 rolls count. B&W rolls use their own chemistry and are left out of the kits altogether, dates included: a B&W keyword numbered like a kit's (`dev-02.40-bw`) is just a note of the darkroom session it was developed in. C41 rolls with no `dev-<series>.<roll>` keyword are listed. Series numbers restart each year, so a series that started the year before (dev-09 above) starts at a higher roll number, and one catalog can hold the same series twice: January 2027 finishes 2026's dev-06 (dev-06.10 on), and December 2027 may start a new dev-06. A C41 roll starts a new batch when it comes more than 45 days (`Chemistry.SPLIT_GAP_DAYS`) after the series' last roll and its number doesn't go up (dev-06.01 after dev-06.40), so the two are counted as separate batches of chemistry.
 
 ## Camera breakdown
 
@@ -76,9 +79,8 @@ To get the counts onto the blog, run **File -> Plug-in Extras -> AutoBlogger: Se
   "film_stocks": [ { "name": "Kodak Gold 200", "total": 94, "bw": false, "formats": { "35mm": 34, "Medium Format": 60 } } ],
   "chemistry": {
     "kits": [ { "series": "06", "label": "dev-06", "type": "kit", "type_name": "2.5L kit", "in_use": true,
-                "total": 10, "c41": 9, "bw": 1, "ago": 9, "first_number": 1, "last_number": 9,
-                "first_date": "2026-12-18", "last_date": "2026-12-28" } ],
-    "bw_separate": 9            // B&W rolls on separate chemistry
+                "c41": 9, "ago": 9, "first_number": 1, "last_number": 9,
+                "first_date": "2026-12-18", "last_date": "2026-12-28" } ]
   },
   "rolls": [ { "code": "dev06.06", "stock": "Kodak Portra 400", "format": "35mm", "camera": "Leica M7", "year": "2026" } ],
   "by_year": {
@@ -86,7 +88,7 @@ To get the counts onto the blog, run **File -> Plug-in Extras -> AutoBlogger: Se
               "formats": { "35mm": { "total": 40, "bw": 8, "c41": 32, "ago": 4 } },
               "cameras": { "Leica M7": { "total": 20, "bw": 4, "c41": 16 } },
               "film_stocks": { "Kodak Gold 200": { "total": 20, "bw": false, "formats": { "35mm": 20 } } },
-              "chemistry": { "kits": [ ... ], "bw_separate": 9 } }   // that year's rolls; type and in_use from the whole series
+              "chemistry": { "kits": [ ... ] } }   // that year's rolls; type and in_use from the whole series
   },
   "undated_rolls": [],          // rolls whose name doesn't start with YYYY.MM.DD
   "unknown_camera_rolls": [],   // rolls missing NLP camera metadata
@@ -100,7 +102,9 @@ To get the counts onto the blog, run **File -> Plug-in Extras -> AutoBlogger: Se
 
 Add the plugin via the Lightroom `File -> Plug-in Manager...` dialog. Once installed, run it from `File -> Plug-in Extras -> Count Smart Collections in Film Scans` or `File -> Plug-in Extras -> Film Development Summary`.
 
-<img width="531" height="722" alt="Screenshot 2026-08-17 at 11 38 35 AM" src="https://github.com/user-attachments/assets/4daecf5c-a886-4593-83d6-1e1875999052" />
+Film Development Summary:
+
+<img width="509" alt="Film Development Summary dialog: film stocks, rolls developed by AGO, and C41 chemistry by kit" src="docs/film-development-summary.png" />
 
 
 ## Logging
@@ -123,7 +127,7 @@ Example output from Film Development Summary:
 
 ## Tests
 
-The plain-Lua modules (`Chemistry.lua`, `RollTally.lua`, `FilmStock.lua`, `JsonEncode.lua`) have tests that run without Lightroom:
+The plain-Lua modules (`Ago.lua`, `Chemistry.lua`, `RollTally.lua`, `FilmStock.lua`, `JsonEncode.lua`) have tests that run without Lightroom:
 
 ```sh
 lua tests/run.lua

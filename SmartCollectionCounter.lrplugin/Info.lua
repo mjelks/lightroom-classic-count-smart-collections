@@ -14,5 +14,5 @@ return {
     },
   },
 
-  VERSION = { major = 2, minor = 0, revision = 0 },
+  VERSION = { major = 2, minor = 1, revision = 0 },
 }

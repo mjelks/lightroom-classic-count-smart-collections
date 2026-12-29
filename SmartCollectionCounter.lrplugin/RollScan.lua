@@ -8,7 +8,7 @@
 --   format,              -- "35mm" / "Medium Format" / "Large Format" (or the set path)
 --   camera,              -- NLP make + model, "Unknown" without it, nil for an empty roll
 --   stock, isBW,         -- see FilmStock.lua
---   isAgo,               -- any photo tagged AGO_KEYWORD (only when scanned with ago = true)
+--   isAgo,               -- tagged AGO_KEYWORD or assumed (Ago.lua); only when scanned with ago = true
 --   keyword, code,       -- the roll's keyword rule ("dev-06.04-bw") and as SmugMug stores it ("dev06.04bw")
 --   year, date,          -- from the name's leading date: "2026", "2026-12-05"
 -- }
@@ -18,6 +18,7 @@ local LrDialogs = import 'LrDialogs'
 local LrProgressScope = import 'LrProgressScope'
 
 local FilmStock = require 'FilmStock'
+local Ago = require 'Ago'
 
 local RollScan = {}
 
@@ -255,19 +256,23 @@ function RollScan.scan(catalog, context, options)
         end
         local keyword, code = rollKeyword(coll)
         local year, date = RollScan.rollDate(name)
-        table.insert(rolls, {
+        local roll = {
           name = name,
           path = namePath .. " > " .. name,
           format = format,
           camera = camera,
           stock = stock,
           isBW = stockIsBW or string.find(name:lower(), RollScan.BLACK_AND_WHITE_STRING_MATCH) ~= nil,
-          isAgo = options.ago and anyPhotoInSet(photos, agoPhotoIds) or false,
+          isAgo = false,
           keyword = keyword,
           code = code,
           year = year,
           date = date,
-        })
+        }
+        if options.ago then
+          roll.isAgo = Ago.assumed(roll) or anyPhotoInSet(photos, agoPhotoIds)
+        end
+        table.insert(rolls, roll)
       end
     end
   end

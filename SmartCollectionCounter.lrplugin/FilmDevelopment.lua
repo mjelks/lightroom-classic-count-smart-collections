@@ -12,6 +12,7 @@ local JsonEncode = require 'JsonEncode'
 local RollScan = require 'RollScan'
 local RollTally = require 'RollTally'
 local Chemistry = require 'Chemistry'
+local Ago = require 'Ago'
 
 local logger = LrLogger('CountSmartCollections')
 logger:enable('logfile')
@@ -25,7 +26,7 @@ STATS_FILE = LrPathUtils.child(LrPathUtils.getStandardFilePath('appData'), 'film
 local function kitJson(k)
   return {
     series = k.series, label = k.label, type = k.type, type_name = k.type_name, in_use = k.in_use == true,
-    total = k.total, c41 = k.c41, bw = k.bw, ago = k.ago,
+    c41 = k.c41, ago = k.ago,
     first_number = k.first_number, last_number = k.last_number,
     first_date = k.first_date, last_date = k.last_date,
   }
@@ -33,7 +34,7 @@ end
 local function chemistryJson(c)
   local kits = {}
   for _, k in ipairs(c.kits) do table.insert(kits, kitJson(k)) end
-  return {kits = kits, bw_separate = c.bw_separate}
+  return {kits = kits}
 end
 
 local function statsJson(rolls, stocks, unknownStock, chemistry)
@@ -112,13 +113,24 @@ LrFunctionContext.postAsyncTaskWithContext("filmDevelopmentSummary", function(co
   local sections = {}
 
   if #stocks > 0 then
+    -- C41 stocks, then B&W, each most-shot first (stocks is already sorted).
     local lines = {"Film Stocks:"}
-    for _, s in ipairs(stocks) do
-      local parts = {}
-      for _, f in ipairs(order) do
-        if s.formats[f] then table.insert(parts, f .. " " .. s.formats[f]) end
+    for _, group in ipairs({{label = "C41", bw = false}, {label = "B&W", bw = true}}) do
+      local groupLines, groupTotal = {}, 0
+      for _, s in ipairs(stocks) do
+        if (s.bw and true or false) == group.bw then
+          local parts = {}
+          for _, f in ipairs(order) do
+            if s.formats[f] then table.insert(parts, f .. " " .. s.formats[f]) end
+          end
+          table.insert(groupLines, string.format("  %s: %d (%s)", s.name, s.total, table.concat(parts, ", ")))
+          groupTotal = groupTotal + s.total
+        end
       end
-      table.insert(lines, string.format("%s: %d (%s)", s.name, s.total, table.concat(parts, ", ")))
+      if #groupLines > 0 then
+        table.insert(lines, string.format("\n--- %s: %d ---", group.label, groupTotal))
+        for _, l in ipairs(groupLines) do table.insert(lines, l) end
+      end
     end
     table.insert(sections, table.concat(lines, "\n"))
   end
@@ -127,18 +139,21 @@ LrFunctionContext.postAsyncTaskWithContext("filmDevelopmentSummary", function(co
   for _, f in ipairs(order) do
     table.insert(ago, string.format("  %s: %d", f, formats[f].ago))
   end
+  local needed, _, toGo = Ago.payoff(rolls)
+  table.insert(ago, string.format("  Rolls needed to pay off: %d", needed))
+  table.insert(ago, string.format("  Rolls to go: %d", toGo))
   table.insert(ago, string.format("  Total: %d", totals.ago))
   table.insert(sections, table.concat(ago, "\n"))
 
   if #chemistry.kits > 0 then
-    local lines = {"C41 Chemistry by Kit:", "Series · kit · roll numbers · dates: C41 rolls"}
+    local lines = {"C41 Chemistry by Kit:"}
     local c41 = 0
     for _, k in ipairs(chemistry.kits) do
-      table.insert(lines, Chemistry.describe(k))
+      table.insert(lines, "  " .. Chemistry.describe(k))
       c41 = c41 + k.c41
     end
-    table.insert(lines, string.format("Total: %d C41", c41))
-    table.insert(lines, string.format("Rolls developed: %d C41 + %d B&W = %d", totals.c41, totals.bw, totals.total))
+    table.insert(lines, string.format("  Total: %d C41", c41))
+    table.insert(lines, string.format("  Rolls developed: %d C41 + %d B&W = %d", totals.c41, totals.bw, totals.total))
     table.insert(sections, table.concat(lines, "\n"))
   end
 

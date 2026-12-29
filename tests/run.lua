@@ -7,6 +7,7 @@ local Chemistry = require 'Chemistry'
 local RollTally = require 'RollTally'
 local FilmStock = require 'FilmStock'
 local JsonEncode = require 'JsonEncode'
+local Ago = require 'Ago'
 
 local failures, count = 0, 0
 local function test(name, fn)
@@ -77,16 +78,16 @@ test("kits are in date order with their types", function()
     "dev-09=kit dev-01=packet dev-02=kit dev-03=packet dev-04=kit dev-05=packet dev-06=kit*", "kits")
 end)
 
-test("kit counts split C41 and B&W, numbers from C41 rolls only", function()
+test("kits count C41 rolls only; B&W never touches a kit", function()
   local c = Chemistry.kits(year2026())
   local k = {}
   for _, kit in ipairs(c.kits) do k[kit.series] = kit end
   eq(k["09"].first_number, 19, "dev-09 first"); eq(k["09"].last_number, 42, "dev-09 last")
   eq(k["09"].c41, 24, "dev-09 C41")
-  eq(k["03"].c41, 18, "dev-03 C41"); eq(k["03"].bw, 1, "dev-03 B&W"); eq(k["03"].last_number, 18, "dev-03 last")
-  eq(k["03"].last_date, "2026-08-18", "dev-03 last date includes the B&W roll")
-  eq(k["06"].total, 10, "dev-06 total"); eq(k["06"].ago, 9, "dev-06 AGO")
-  eq(c.bw_separate, 2, "B&W on separate chemistry")
+  eq(k["03"].c41, 18, "dev-03 C41"); eq(k["03"].last_number, 18, "dev-03 last")
+  eq(k["03"].last_date, "2026-07-17", "dev-03.19-bw doesn't stretch the dates")
+  eq(k["06"].c41, 9, "dev-06 C41"); eq(k["06"].ago, 9, "dev-06 AGO")
+  eq(k["06"].bw, nil, "no B&W count")
   eq(#c.unassigned, 0, "unassigned")
 end)
 
@@ -118,9 +119,27 @@ test("forYear keeps the whole series' type and in-use flag", function()
   eq(#Chemistry.forYear(list, "2025", all).kits, 1, "kits in 2025")
 end)
 
+test("a series reused later in the same catalog is a separate batch", function()
+  -- January 2027 finishes 2026's dev-06; a new dev-06 starts in December 2027
+  local list = rolls({}, "06", 10, 40, "2027-01-10")
+  rolls(list, "06", 41, 42, "2027-02-20")              -- a slow month: still the same kit
+  rolls(list, "01", 1, 15, "2027-03-01")
+  rolls(list, "06", 1, 5, "2027-12-05")
+  table.insert(list, roll("dev-06.05-bw", "2027-12-05", {bw = true}))
+  local c = Chemistry.kits(list)
+  local got = {}
+  for _, k in ipairs(c.kits) do
+    table.insert(got, string.format("%s:%d-%d:%d", k.label, k.first_number, k.last_number, k.c41))
+  end
+  eq(table.concat(got, " "), "dev-06:10-42:33 dev-01:1-15:15 dev-06:1-5:5", "batches")
+  eq(c.kits[1].type, "kit", "January's dev-06"); eq(c.kits[3].in_use, true, "December's dev-06 in use")
+  local y = Chemistry.forYear(list, "2027", c)
+  eq(#y.kits, 3, "2027 batches"); eq(y.kits[3].first_date, "2027-12-05", "December batch")
+end)
+
 test("describe gives one line per kit", function()
   local k = Chemistry.kits(year2026()).kits[1]
-  eq(Chemistry.describe(k), "dev-09 · 2.5L kit · rolls 19–42 · 2026-01-09: 24", "dev-09")
+  eq(Chemistry.describe(k), "dev-09 · 2.5L kit: 24 rolls, 19–42 (Jan 9)", "dev-09")
 end)
 
 test("tally counts formats, cameras and stocks", function()
@@ -150,6 +169,26 @@ end)
 
 test("JsonEncode writes the chemistry fields", function()
   eq(JsonEncode.encode({in_use = false, kits = {{c41 = 9}}}), '{"in_use":false,"kits":[{"c41":9}]}', "json")
+end)
+
+test("C41 rolls from dev-06 on (by date) are assumed AGO, B&W never", function()
+  eq(Ago.assumed(roll("dev-06.01", "2026-12-18")), true, "dev-06.01")
+  eq(Ago.assumed(roll("dev-09.19", "2026-01-09")), false, "January's dev-09")
+  eq(Ago.assumed(roll("dev-05.06", "2026-11-22")), false, "before dev-06")
+  eq(Ago.assumed(roll("dev-01.01", "2027-01-05")), true, "2027")
+  eq(Ago.assumed(roll("dev-06.04-bw", "2026-12-18", {bw = true})), false, "B&W")
+  eq(Ago.assumed({year = "2027"}), true, "2027 without a full date")
+end)
+
+test("payoff counts earlier catalogs once, then rolls after them", function()
+  local list = rolls({}, "06", 1, 9, "2026-12-18", {ago = true})
+  local needed, done, toGo = Ago.payoff(list)
+  eq(needed, 62, "needed"); eq(done, 15, "2026 catalog"); eq(toGo, 47, "to go")
+  list = rolls({}, "01", 1, 10, "2027-01-10", {ago = true})
+  table.insert(list, roll("dev-01.10-bw", "2027-01-10", {bw = true}))
+  _, done, toGo = Ago.payoff(list)
+  eq(done, 25, "2027 catalog"); eq(toGo, 37, "to go in 2027")
+  eq(select(3, Ago.payoff(rolls({}, "01", 1, 60, "2027-02-01", {ago = true}))), 0, "never below 0")
 end)
 
 print(string.format("%d tests, %d failures", count, failures))
