@@ -8,7 +8,11 @@ return {
       title = "Count Smart Collections in Film Scans",
       file = "CountSmartCollections.lua",
     },
+    {
+      title = "Film Development Summary",
+      file = "FilmDevelopment.lua",
+    },
   },
 
-  VERSION = { major = 1, minor = 0 },
+  VERSION = { major = 2, minor = 1, revision = 0 },
 }
